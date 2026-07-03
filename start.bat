@@ -7,7 +7,7 @@ echo ========================================
 echo.
 
 echo [1/2] Iniciando Backend (FastAPI)...
-start "Finance App - Backend" cmd /k "cd /d %~dp0backend && call venv\Scripts\activate && uvicorn app.main:app --reload"
+start "Finance App - Backend" cmd /k "cd /d %~dp0backend && call .venv\Scripts\activate && uvicorn app.main:app --reload"
 
 echo [2/2] Iniciando Frontend (Vite)...
 start "Finance App - Frontend" cmd /k "cd /d %~dp0frontend && npm run dev"

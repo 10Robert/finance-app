@@ -17,7 +17,7 @@ timeout /t 2 /nobreak >nul
 
 echo [2/4] Atualizando dependencias do backend...
 cd /d %~dp0backend
-call venv\Scripts\activate
+call .venv\Scripts\activate
 pip install -r requirements.txt --quiet
 
 echo [3/4] Atualizando dependencias do frontend...
@@ -26,7 +26,7 @@ call npm install --silent
 
 echo [4/4] Reiniciando servidores...
 cd /d %~dp0backend
-start "Finance App - Backend" cmd /k "call venv\Scripts\activate && uvicorn app.main:app --reload"
+start "Finance App - Backend" cmd /k "call .venv\Scripts\activate && uvicorn app.main:app --reload"
 
 cd /d %~dp0frontend
 start "Finance App - Frontend" cmd /k "npm run dev"
