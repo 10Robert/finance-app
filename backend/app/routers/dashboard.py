@@ -1,3 +1,4 @@
+import re
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Optional
@@ -9,7 +10,14 @@ from sqlalchemy.orm import selectinload
 
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.models import Transaction, Category, User
+from app.models import (
+    Transaction,
+    Category,
+    User,
+    FixedExpense,
+    CreditCardExpense,
+    CreditCardInstallment,
+)
 from app.schemas import (
     DashboardSummary,
     BalanceOut,
@@ -25,6 +33,9 @@ from app.schemas import (
     TransactionOut,
     ExpensesChartBar,
     ExpensesChartOut,
+    PeriodBreakdownGroup,
+    PeriodBreakdownItem,
+    PeriodBreakdownOut,
 )
 
 router = APIRouter()
@@ -275,22 +286,123 @@ async def top_categories(
     ]
 
 
+_SERIES_SUFFIX_RE = re.compile(r"\s*(?:\((?:Parcela\s*)?\d+/\d+\)|-\s*parcela\s*\d+/\d+)", re.IGNORECASE)
+
+
+def _series_base_description(desc: str) -> str:
+    """Remove o sufixo "(Parcela 3/10)" / "(3/10)" das descrições de séries."""
+    return _SERIES_SUFFIX_RE.sub("", desc).strip()
+
+
 @router.get("/recent-transactions", response_model=list[RecentTransactionOut])
 async def recent_transactions(
     limit: int = Query(10, ge=1, le=50),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    """Últimas transações cadastradas.
+
+    Séries (gasto fixo, compra parcelada, parcelas/assinaturas de cartão) geram
+    uma transação por mês; aqui elas viram UMA linha com a quantidade de
+    ocorrências e a data final.
+    """
     q = (
         select(Transaction)
         .options(selectinload(Transaction.category))
         .where(Transaction.user_id == current_user.id)
-        .order_by(Transaction.date.desc(), Transaction.id.desc())
-        .limit(limit)
+        .order_by(Transaction.created_at.desc(), Transaction.id.desc())
+        .limit(1000)
     )
-    txns = (await db.execute(q)).scalars().all()
-    return [
-        RecentTransactionOut(
+    candidates = (await db.execute(q)).scalars().all()
+
+    # cc_inst_<id> → expense_id (uma série por compra do cartão)
+    cc_inst_ids = [
+        int(t.source[len("cc_inst_"):])
+        for t in candidates
+        if t.source and t.source.startswith("cc_inst_") and t.source[len("cc_inst_"):].isdigit()
+    ]
+    inst_to_expense: dict[int, int] = {}
+    if cc_inst_ids:
+        rows = await db.execute(
+            select(CreditCardInstallment.id, CreditCardInstallment.expense_id)
+            .where(CreditCardInstallment.id.in_(cc_inst_ids))
+        )
+        inst_to_expense = {r.id: r.expense_id for r in rows}
+
+    def series_key(t: Transaction) -> Optional[str]:
+        src = t.source or ""
+        if src.startswith("fixed_") or src.startswith("installment_"):
+            return src
+        if src.startswith("cc_inst_"):
+            raw = src[len("cc_inst_"):]
+            if raw.isdigit() and int(raw) in inst_to_expense:
+                return f"cc_exp_{inst_to_expense[int(raw)]}"
+        return None
+
+    picked: list[tuple[Transaction, Optional[str]]] = []
+    seen: set[str] = set()
+    for t in candidates:
+        key = series_key(t)
+        if key:
+            if key in seen:
+                continue
+            seen.add(key)
+        picked.append((t, key))
+        if len(picked) >= limit:
+            break
+
+    # Agregados de cada série (sobre TODAS as ocorrências, não só as candidatas)
+    series_stats: dict[str, tuple[int, date, date]] = {}
+    plain_sources = [k for k in seen if not k.startswith("cc_exp_")]
+    if plain_sources:
+        rows = await db.execute(
+            select(
+                Transaction.source,
+                func.count(Transaction.id),
+                func.min(Transaction.date),
+                func.max(Transaction.date),
+            )
+            .where(Transaction.user_id == current_user.id, Transaction.source.in_(plain_sources))
+            .group_by(Transaction.source)
+        )
+        for src, cnt, dmin, dmax in rows:
+            series_stats[src] = (cnt, dmin, dmax)
+
+    cc_expense_ids = [int(k[len("cc_exp_"):]) for k in seen if k.startswith("cc_exp_")]
+    subscription_ids: set[int] = set()
+    if cc_expense_ids:
+        inst_rows = (await db.execute(
+            select(CreditCardInstallment.id, CreditCardInstallment.expense_id)
+            .where(CreditCardInstallment.expense_id.in_(cc_expense_ids))
+        )).all()
+        src_to_exp = {f"cc_inst_{r.id}": r.expense_id for r in inst_rows}
+        if src_to_exp:
+            rows = await db.execute(
+                select(Transaction.source, Transaction.date)
+                .where(Transaction.user_id == current_user.id, Transaction.source.in_(list(src_to_exp)))
+            )
+            for src, d in rows:
+                key = f"cc_exp_{src_to_exp[src]}"
+                cnt, dmin, dmax = series_stats.get(key, (0, d, d))
+                series_stats[key] = (cnt + 1, min(dmin, d), max(dmax, d))
+        sub_rows = await db.execute(
+            select(CreditCardExpense.id).where(
+                CreditCardExpense.id.in_(cc_expense_ids), CreditCardExpense.is_subscription.is_(True)
+            )
+        )
+        subscription_ids = {r[0] for r in sub_rows}
+
+    fixed_ids = [int(k[len("fixed_"):]) for k in seen if k.startswith("fixed_") and k[len("fixed_"):].isdigit()]
+    permanent_fixed: set[int] = set()
+    if fixed_ids:
+        rows = await db.execute(
+            select(FixedExpense.id).where(FixedExpense.id.in_(fixed_ids), FixedExpense.is_permanent.is_(True))
+        )
+        permanent_fixed = {r[0] for r in rows}
+
+    out: list[RecentTransactionOut] = []
+    for t, key in picked:
+        base = dict(
             id=t.id,
             date=t.date,
             description=t.description,
@@ -300,8 +412,79 @@ async def recent_transactions(
             category_icon=t.category.icon if t.category else None,
             icon=CATEGORY_ICONS.get(t.category.name, "payments") if t.category else "payments",
         )
-        for t in txns
-    ]
+        cnt = series_stats[key][0] if key and key in series_stats else 0
+        # Compra à vista no cartão (1 ocorrência) não é série: mostra como linha normal
+        if key and cnt and (cnt > 1 or key.startswith("fixed_")):
+            cnt, dmin, dmax = series_stats[key]
+            if key.startswith("fixed_"):
+                kind = "fixed"
+            elif key.startswith("installment_"):
+                kind = "installment"
+            elif int(key[len("cc_exp_"):]) in subscription_ids:
+                kind = "subscription"
+            else:
+                kind = "card_installment"
+            is_perm = kind == "fixed" and int(key[len("fixed_"):]) in permanent_fixed
+            base.update(
+                description=_series_base_description(t.description),
+                date=dmin,
+                group_kind=kind,
+                occurrences=cnt,
+                start_date=dmin,
+                end_date=None if is_perm else dmax,
+                is_permanent=is_perm,
+            )
+        out.append(RecentTransactionOut(**base))
+    return out
+
+
+@router.get("/period-breakdown", response_model=PeriodBreakdownOut)
+async def period_breakdown(
+    type: str = Query(..., pattern="^(income|expense)$"),
+    year: int = Query(...),
+    month: Optional[int] = Query(None, ge=1, le=12),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Transações de receita ou despesa do período, agrupadas por categoria."""
+    start, end = _get_month_range(year, month) if month else _get_year_range(year)
+    q = (
+        select(Transaction)
+        .options(selectinload(Transaction.category))
+        .where(
+            Transaction.user_id == current_user.id,
+            Transaction.type == type,
+            Transaction.date >= start,
+            Transaction.date <= end,
+        )
+        .order_by(Transaction.date.desc(), Transaction.id.desc())
+    )
+    txns = (await db.execute(q)).scalars().all()
+
+    groups: dict[str, PeriodBreakdownGroup] = {}
+    total = Decimal(0)
+    for t in txns:
+        name = t.category.name if t.category else "Sem categoria"
+        amount = abs(t.amount)
+        total += amount
+        g = groups.get(name)
+        if not g:
+            g = PeriodBreakdownGroup(
+                category_name=name,
+                icon=CATEGORY_ICONS.get(name, t.icon or "payments"),
+                total=Decimal(0),
+                items=[],
+            )
+            groups[name] = g
+        g.total += amount
+        g.items.append(PeriodBreakdownItem(id=t.id, date=t.date, description=t.description, amount=amount))
+
+    return PeriodBreakdownOut(
+        type=type,
+        total=total,
+        count=len(txns),
+        groups=sorted(groups.values(), key=lambda g: g.total, reverse=True),
+    )
 
 
 @router.get("/summary", response_model=DashboardSummary)

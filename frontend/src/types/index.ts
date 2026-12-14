@@ -163,6 +163,32 @@ export interface RecentTransaction {
   category_name: string | null
   category_icon: string | null
   icon: string
+  group_kind?: 'fixed' | 'installment' | 'card_installment' | 'subscription' | null
+  occurrences?: number
+  start_date?: string | null
+  end_date?: string | null
+  is_permanent?: boolean
+}
+
+export interface PeriodBreakdownItem {
+  id: number
+  date: string
+  description: string
+  amount: number
+}
+
+export interface PeriodBreakdownGroup {
+  category_name: string
+  icon: string
+  total: number
+  items: PeriodBreakdownItem[]
+}
+
+export interface PeriodBreakdown {
+  type: 'income' | 'expense'
+  total: number
+  count: number
+  groups: PeriodBreakdownGroup[]
 }
 
 // Income types

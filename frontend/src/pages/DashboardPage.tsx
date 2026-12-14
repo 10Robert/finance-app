@@ -8,17 +8,38 @@ import {
   getRecentTransactions,
 } from '../api/client'
 import SpendingFlowChart from '../components/charts/SpendingFlowChart'
+import PeriodPicker, { type Period } from './dashboard/PeriodPicker'
+import BreakdownModal from './dashboard/BreakdownModal'
+import type { RecentTransaction } from '../types'
 
-const MONTHS = [
-  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
-  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
-]
+const MONTHS_SHORT = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez']
+const fmtMonthYear = (d: string) => {
+  const dt = new Date(d + 'T00:00:00')
+  return `${MONTHS_SHORT[dt.getMonth()]}/${dt.getFullYear()}`
+}
+
+const SERIES_LABEL: Record<string, string> = {
+  fixed: 'Gasto fixo',
+  installment: 'Parcelado',
+  card_installment: 'Parcelado no cartão',
+  subscription: 'Assinatura',
+}
+
+function seriesSummary(t: RecentTransaction): string {
+  const n = t.occurrences ?? 1
+  if (t.is_permanent) return 'mensal · permanente'
+  const unit = t.group_kind === 'fixed' || t.group_kind === 'subscription'
+    ? (n === 1 ? 'mês' : 'meses')
+    : (n === 1 ? 'parcela' : 'parcelas')
+  return `${n} ${unit}${t.end_date ? ` · até ${fmtMonthYear(t.end_date)}` : ''}`
+}
 
 export default function DashboardPage() {
   const now = new Date()
-  const [year] = useState(now.getFullYear())
-  const [month, setMonth] = useState<number | undefined>(now.getMonth() + 1)
+  const [period, setPeriod] = useState<Period>({ year: now.getFullYear(), month: now.getMonth() + 1 })
+  const { year, month } = period
   const [flowView, setFlowView] = useState<'month' | 'year'>('month')
+  const [breakdown, setBreakdown] = useState<'income' | 'expense' | null>(null)
 
   const params = useMemo(() => ({ year, month }), [year, month])
   const flowParams = useMemo(
@@ -57,13 +78,8 @@ export default function DashboardPage() {
   const fmtShort = (v: number) =>
     new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 }).format(v)
 
-  const toggleMonth = (m: number) => {
-    setMonth(m)
-  }
-
-  const prevMonth = month && month > 1
-    ? { label: `${MONTHS[(month - 2)]}`, m: month - 1 }
-    : null
+  const cardBtn =
+    'text-left w-full bg-surface-container border border-outline-variant p-6 rounded-xl transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary'
 
   return (
     <div className="space-y-8">
@@ -73,33 +89,7 @@ export default function DashboardPage() {
           <h2 className="text-2xl font-bold tracking-tight">Visão Geral</h2>
           <p className="text-sm text-secondary">Acompanhe seu desempenho financeiro {month ? 'mensal' : 'anual'}.</p>
         </div>
-        <div className="flex items-center gap-3 bg-surface-container border border-outline-variant p-1 rounded-lg">
-          {month && (
-            <button
-              className="px-4 py-1.5 text-xs font-medium rounded-md bg-secondary-container text-on-surface"
-            >
-              {MONTHS[month - 1]}, {year}
-            </button>
-          )}
-          {prevMonth && (
-            <button
-              onClick={() => toggleMonth(prevMonth.m)}
-              className="px-4 py-1.5 text-xs font-medium rounded-md text-secondary hover:text-on-surface hover:bg-secondary-container/50 transition-all"
-            >
-              {prevMonth.label}, {year}
-            </button>
-          )}
-          <div className="h-4 w-[1px] bg-outline-variant mx-1" />
-          <button
-            onClick={() => setMonth(month ? undefined : now.getMonth() + 1)}
-            className="p-1.5 rounded-md text-secondary hover:text-on-surface"
-            title={month ? 'Ver visão anual' : 'Ver visão mensal'}
-          >
-            <span className="material-symbols-outlined text-sm">
-              {month ? 'calendar_month' : 'today'}
-            </span>
-          </button>
-        </div>
+        <PeriodPicker value={period} onChange={setPeriod} />
       </header>
 
       {/* Summary Grid */}
@@ -128,7 +118,12 @@ export default function DashboardPage() {
         </div>
 
         {/* Receitas */}
-        <div className="bg-surface-container border border-outline-variant p-6 rounded-xl">
+        <button
+          type="button"
+          onClick={() => setBreakdown('income')}
+          className={`${cardBtn} hover:border-tertiary/60`}
+          title="Ver detalhamento das receitas"
+        >
           <div className="flex justify-between items-start mb-4">
             <div>
               <p className="text-sm text-on-secondary-container mb-1">Receitas ({month ? 'Mês' : 'Ano'})</p>
@@ -147,12 +142,17 @@ export default function DashboardPage() {
             />
           </div>
           <p className="text-[10px] text-secondary mt-2">
-            {revenue && revenue.revenue > 0 ? 'Receita do período' : 'Sem receitas no período'}
+            {revenue && revenue.revenue > 0 ? 'Receita do período · clique para detalhar' : 'Sem receitas no período'}
           </p>
-        </div>
+        </button>
 
         {/* Despesas */}
-        <div className="bg-surface-container border border-outline-variant p-6 rounded-xl">
+        <button
+          type="button"
+          onClick={() => setBreakdown('expense')}
+          className={`${cardBtn} hover:border-error/60`}
+          title="Ver detalhamento das despesas"
+        >
           <div className="flex justify-between items-start mb-4">
             <div>
               <p className="text-sm text-on-secondary-container mb-1">Despesas ({month ? 'Mês' : 'Ano'})</p>
@@ -176,10 +176,10 @@ export default function DashboardPage() {
           </div>
           <p className="text-[10px] text-secondary mt-2">
             {balance && balance.income_total > 0
-              ? `${Math.round((Number(balance.expense_total) / Number(balance.income_total)) * 100)}% das receitas`
-              : 'Sem dados'}
+              ? `${Math.round((Number(balance.expense_total) / Number(balance.income_total)) * 100)}% das receitas · clique para detalhar`
+              : 'Clique para detalhar'}
           </p>
-        </div>
+        </button>
 
         {/* Resultado do Mês (Receita - Despesa) */}
         <div className="bg-surface-container border border-outline-variant p-6 rounded-xl relative overflow-hidden group">
@@ -319,24 +319,44 @@ export default function DashboardPage() {
                       <div className="p-2 bg-secondary-container rounded-lg group-hover:bg-surface-container-highest">
                         <span className="material-symbols-outlined text-primary text-sm">{txn.icon}</span>
                       </div>
-                      <span className="text-sm font-medium">{txn.description}</span>
+                      <div className="min-w-0">
+                        <span className="text-sm font-medium whitespace-nowrap">{txn.description}</span>
+                        {txn.group_kind && (
+                          <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-secondary whitespace-nowrap">
+                            <span className="material-symbols-outlined text-xs" aria-hidden="true">
+                              {txn.group_kind === 'fixed' || txn.group_kind === 'subscription' ? 'event_repeat' : 'credit_score'}
+                            </span>
+                            <span>{SERIES_LABEL[txn.group_kind]} · {seriesSummary(txn)}</span>
+                          </div>
+                        )}
+                      </div>
                     </td>
                     <td className="px-6 py-4">
                       <span className="text-xs px-2 py-1 bg-outline-variant rounded-full text-on-surface-variant">
                         {txn.category_name || 'Sem categoria'}
                       </span>
                     </td>
-                    <td className="px-6 py-4 text-sm text-secondary">
+                    <td className="px-6 py-4 text-sm text-secondary whitespace-nowrap">
+                      {txn.group_kind && (
+                        <span className="block text-[10px] uppercase tracking-wide">
+                          {txn.end_date && txn.end_date !== txn.start_date ? 'Início' : txn.is_permanent ? 'Desde' : ''}
+                        </span>
+                      )}
                       {new Date(txn.date + 'T00:00:00').toLocaleDateString('pt-BR', {
                         day: '2-digit',
                         month: 'short',
                         year: 'numeric',
                       })}
                     </td>
-                    <td className={`px-6 py-4 text-sm font-bold ${
+                    <td className={`px-6 py-4 text-sm font-bold whitespace-nowrap ${
                       txn.type === 'income' ? 'text-tertiary' : 'text-error'
                     }`}>
                       {txn.type === 'income' ? '+ ' : '- '}{fmt(Math.abs(txn.amount))}
+                      {txn.group_kind && (txn.occurrences ?? 1) > 1 && (
+                        <span className="block text-[10px] font-medium text-secondary">
+                          {txn.is_permanent ? 'por mês' : `${txn.occurrences}x · total ${fmt(Math.abs(txn.amount) * (txn.occurrences ?? 1))}`}
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -351,6 +371,10 @@ export default function DashboardPage() {
           </table>
         </div>
       </section>
+
+      {breakdown && (
+        <BreakdownModal type={breakdown} year={year} month={month} onClose={() => setBreakdown(null)} />
+      )}
     </div>
   )
 }
