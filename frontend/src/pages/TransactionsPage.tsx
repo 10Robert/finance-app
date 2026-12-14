@@ -15,6 +15,7 @@ import {
   createFixedExpense,
   createInstallment,
   importTransactionsJson,
+  type JsonImportResult,
 } from '../api/client'
 import type { TransactionCreate, Transaction } from '../types'
 import TransactionForm, { type TransactionFormSubmit } from '../components/TransactionForm'
@@ -339,8 +340,8 @@ export default function TransactionsPage() {
                 >
                   <span className="material-symbols-outlined text-primary text-lg">picture_as_pdf</span>
                   <div>
-                    <p className="text-sm font-medium text-on-surface">Exportar PDF</p>
-                    <p className="text-[10px] text-on-surface-variant">Extrato bancário (PDF / CSV)</p>
+                    <p className="text-sm font-medium text-on-surface">Importar extrato</p>
+                    <p className="text-[10px] text-on-surface-variant">PDF / CSV com IA (usa créditos)</p>
                   </div>
                 </button>
                 <div className="h-px bg-outline-variant" />
@@ -353,8 +354,8 @@ export default function TransactionsPage() {
                 >
                   <span className="material-symbols-outlined text-tertiary text-lg">data_object</span>
                   <div>
-                    <p className="text-sm font-medium text-on-surface">Exportar JSON</p>
-                    <p className="text-[10px] text-on-surface-variant">Arquivo .json estruturado</p>
+                    <p className="text-sm font-medium text-on-surface">Importar JSON</p>
+                    <p className="text-[10px] text-on-surface-variant">Sem IA — gerado por você ou outro LLM</p>
                   </div>
                 </button>
               </div>
@@ -1013,7 +1014,7 @@ function JsonImportModal({ onClose }: { onClose: () => void }) {
   const [jsonData, setJsonData] = useState<Record<string, unknown>[] | null>(null)
   const [fileName, setFileName] = useState('')
   const [error, setError] = useState('')
-  const [result, setResult] = useState<{ created: number; errors: string[] } | null>(null)
+  const [result, setResult] = useState<JsonImportResult | null>(null)
 
   const importMut = useMutation({
     mutationFn: importTransactionsJson,
@@ -1021,7 +1022,7 @@ function JsonImportModal({ onClose }: { onClose: () => void }) {
       setResult(res)
       queryClient.invalidateQueries({ queryKey: ['transactions'] })
       queryClient.invalidateQueries({ queryKey: ['balance'] })
-      toast.success(`${res.created} transação(ões) importada(s).`)
+      toast.success(`${res.created} transação(ões) importada(s)${res.skipped ? `, ${res.skipped} duplicada(s) ignorada(s)` : ''}.`)
     },
     onError: (err) => toast.error(`Erro na importação: ${extractError(err)}`),
   })
@@ -1037,9 +1038,9 @@ function JsonImportModal({ onClose }: { onClose: () => void }) {
     reader.onload = (e) => {
       try {
         const parsed = JSON.parse(e.target?.result as string)
-        const arr = Array.isArray(parsed) ? parsed : parsed.transactions ?? parsed.data ?? null
+        const arr = Array.isArray(parsed) ? parsed : parsed.transactions ?? parsed.transacoes ?? parsed.data ?? null
         if (!Array.isArray(arr)) {
-          setError('O arquivo deve conter um array JSON ou um objeto com chave "transactions" ou "data".')
+          setError('O arquivo deve conter um array JSON ou um objeto com a chave "transacoes", "transactions" ou "data".')
           return
         }
         setJsonData(arr)
@@ -1067,7 +1068,7 @@ function JsonImportModal({ onClose }: { onClose: () => void }) {
           <div>
             <h3 id="json-import-title" className="text-lg font-bold text-on-surface">Importar JSON</h3>
             <p className="text-xs text-on-surface-variant">
-              Formato esperado: array com objetos contendo date, description, amount, type (optional).
+              Cada item: date (AAAA-MM-DD), description, amount (positivo), type (expense/income), category (nome) e notes (opcional). Duplicadas são ignoradas.
             </p>
           </div>
           <button onClick={onClose} aria-label="Fechar" className="material-symbols-outlined text-on-surface-variant hover:text-on-surface">
@@ -1109,6 +1110,7 @@ function JsonImportModal({ onClose }: { onClose: () => void }) {
                           <th className="px-4 py-2">Descrição</th>
                           <th className="px-4 py-2 text-right">Valor</th>
                           <th className="px-4 py-2">Tipo</th>
+                          <th className="px-4 py-2">Categoria</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-outline-variant">
@@ -1118,6 +1120,7 @@ function JsonImportModal({ onClose }: { onClose: () => void }) {
                             <td className="px-4 py-2 text-on-surface">{String(row.description ?? '')}</td>
                             <td className="px-4 py-2 text-right text-on-surface">{String(row.amount ?? '')}</td>
                             <td className="px-4 py-2 text-on-surface-variant">{String(row.type ?? 'expense')}</td>
+                            <td className="px-4 py-2 text-on-surface-variant">{String(row.category ?? row.category_id ?? '—')}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -1146,7 +1149,18 @@ function JsonImportModal({ onClose }: { onClose: () => void }) {
                 check_circle
               </span>
               <p className="text-on-surface font-bold text-lg">Importação concluída</p>
-              <p className="text-sm text-on-surface-variant">{result.created} transações importadas.</p>
+              <p className="text-sm text-on-surface-variant">
+                {result.created} transações importadas
+                {result.skipped > 0 && ` · ${result.skipped} já existiam e foram ignoradas`}.
+              </p>
+              {result.warnings.length > 0 && (
+                <div className="text-left bg-bg border border-outline-variant rounded-lg p-3 mt-2 max-h-40 overflow-y-auto">
+                  <p className="text-xs text-on-surface font-medium mb-1">Avisos:</p>
+                  {result.warnings.map((w, i) => (
+                    <p key={i} className="text-xs text-on-surface-variant">{w}</p>
+                  ))}
+                </div>
+              )}
               {result.errors.length > 0 && (
                 <div className="text-left bg-error/5 border border-error/20 rounded-lg p-3 mt-2">
                   <p className="text-xs text-error font-medium mb-1">Erros:</p>

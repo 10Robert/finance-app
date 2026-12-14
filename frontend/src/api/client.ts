@@ -330,5 +330,12 @@ export const bulkCreateCreditCardExpenses = (data: {
 }) => api.post<CreditCardExpense[]>('/credit-cards/expenses/bulk', data).then((r) => r.data)
 
 // JSON Import
+export interface JsonImportResult {
+  created: number
+  skipped: number
+  errors: string[]
+  warnings: string[]
+}
+
 export const importTransactionsJson = (transactions: Record<string, unknown>[]) =>
-  api.post<{ created: number; errors: string[] }>('/transactions/import-json', { transactions }).then((r) => r.data)
+  api.post<JsonImportResult>('/transactions/import-json', { transactions }).then((r) => r.data)

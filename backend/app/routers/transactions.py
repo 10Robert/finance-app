@@ -1,3 +1,4 @@
+import unicodedata
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Optional
@@ -10,7 +11,8 @@ from sqlalchemy.orm import selectinload
 
 from app.database import get_db
 from app.dependencies import get_current_user
-from app.models import Transaction, User
+from app.models import Category, Transaction, User
+from app.services import parser_service
 from app.schemas import TransactionCreate, TransactionUpdate, TransactionOut, TransactionListOut
 
 router = APIRouter()
@@ -124,11 +126,19 @@ class JsonTransactionItem(BaseModel):
     amount: float | str
     type: Optional[str] = "expense"
     category_id: Optional[int] = None
+    category: Optional[str] = None  # nome da categoria (ex.: "Alimentação")
     notes: Optional[str] = None
 
 
 class JsonImportPayload(BaseModel):
     transactions: list[JsonTransactionItem]
+
+
+def _normalize(text: str) -> str:
+    """Minúsculas, sem acentos e espaços extras — para casar nomes de categoria."""
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    no_accents = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return " ".join(no_accents.lower().split())
 
 
 @router.post("/import-json", status_code=201)
@@ -137,31 +147,92 @@ async def import_json(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    """Importa transações de um JSON (ex.: gerado por um LLM externo), sem chamar a API do Claude.
+
+    - Categoria pode vir por `category_id` ou pelo nome em `category` (sem diferenciar acentos/maiúsculas).
+    - Datas em AAAA-MM-DD ou DD/MM/AAAA; valores como número ou texto ("1.234,56").
+    - Transações já existentes (mesma data, valor e descrição) são puladas.
+    """
+    cat_result = await db.execute(select(Category).where(Category.user_id == current_user.id))
+    categories = cat_result.scalars().all()
+    owned_ids = {c.id for c in categories}
+    by_name = {_normalize(c.name): c for c in categories}
+
     created = 0
+    skipped = 0
     errors: list[str] = []
+    warnings: list[str] = []
+
+    parsed: list[tuple[int, JsonTransactionItem, date, Decimal]] = []
     for i, item in enumerate(payload.transactions):
+        line = i + 1
         try:
-            tx_date = date.fromisoformat(item.date)
+            tx_date = parser_service.parse_date(str(item.date))
         except (ValueError, TypeError):
-            errors.append(f"Linha {i + 1}: data inválida '{item.date}'")
+            errors.append(f"Linha {line}: data inválida '{item.date}'")
             continue
-        try:
-            amount = abs(Decimal(str(item.amount)))
-        except (InvalidOperation, ValueError):
-            errors.append(f"Linha {i + 1}: valor inválido '{item.amount}'")
+        if isinstance(item.amount, str):
+            amount = abs(parser_service.parse_brazilian_number(item.amount))
+        else:
+            try:
+                amount = abs(Decimal(str(item.amount)))
+            except (InvalidOperation, ValueError):
+                amount = Decimal("0")
+        if amount == 0:
+            errors.append(f"Linha {line}: valor inválido '{item.amount}'")
             continue
+        if not (item.description or "").strip():
+            errors.append(f"Linha {line}: descrição vazia")
+            continue
+        parsed.append((line, item, tx_date, amount.quantize(Decimal("0.01"))))
+
+    # Busca de uma vez as transações existentes no intervalo de datas do arquivo (para duplicados).
+    existing: set[tuple[date, Decimal, str]] = set()
+    if parsed:
+        min_d = min(p[2] for p in parsed)
+        max_d = max(p[2] for p in parsed)
+        rows = await db.execute(
+            select(Transaction.date, Transaction.amount, Transaction.description).where(
+                Transaction.user_id == current_user.id,
+                Transaction.date >= min_d,
+                Transaction.date <= max_d,
+            )
+        )
+        existing = {(d, Decimal(a).quantize(Decimal("0.01")), _normalize(desc)) for d, a, desc in rows.all()}
+
+    for line, item, tx_date, amount in parsed:
+        description = item.description.strip()
+        key = (tx_date, amount, _normalize(description))
+        if key in existing:
+            skipped += 1
+            continue
+
         tx_type = item.type if item.type in ("expense", "income") else "expense"
-        tx = Transaction(
+
+        category_id: Optional[int] = None
+        if item.category_id is not None:
+            if item.category_id in owned_ids:
+                category_id = item.category_id
+            else:
+                warnings.append(f"Linha {line}: category_id {item.category_id} não existe — ficou sem categoria")
+        elif item.category:
+            cat = by_name.get(_normalize(item.category))
+            if cat:
+                category_id = cat.id
+            else:
+                warnings.append(f"Linha {line}: categoria '{item.category}' não encontrada — ficou sem categoria")
+
+        db.add(Transaction(
             user_id=current_user.id,
             date=tx_date,
-            description=item.description,
+            description=description,
             amount=amount,
             type=tx_type,
-            category_id=item.category_id,
+            category_id=category_id,
             notes=item.notes,
             source="json_import",
-        )
-        db.add(tx)
+        ))
         created += 1
+
     await db.commit()
-    return {"created": created, "errors": errors}
+    return {"created": created, "skipped": skipped, "errors": errors, "warnings": warnings}
