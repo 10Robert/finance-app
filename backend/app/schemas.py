@@ -305,6 +305,33 @@ class RecentTransactionOut(BaseModel):
     category_name: Optional[str]
     category_icon: Optional[str]
     icon: str  # material icon name
+    # Agrupamento de séries (gasto fixo, parcelado, cartão): uma linha por série
+    group_kind: Optional[str] = None  # 'fixed' | 'installment' | 'card_installment' | 'subscription'
+    occurrences: int = 1
+    start_date: Optional[Date] = None
+    end_date: Optional[Date] = None
+    is_permanent: bool = False
+
+
+class PeriodBreakdownItem(BaseModel):
+    id: int
+    date: Date
+    description: str
+    amount: Decimal
+
+
+class PeriodBreakdownGroup(BaseModel):
+    category_name: str
+    icon: str
+    total: Decimal
+    items: list[PeriodBreakdownItem]
+
+
+class PeriodBreakdownOut(BaseModel):
+    type: str
+    total: Decimal
+    count: int
+    groups: list[PeriodBreakdownGroup]
 
 
 # --- Income ---

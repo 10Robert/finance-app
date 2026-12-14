@@ -12,6 +12,7 @@ import type {
   SpendingByCategory,
   MonthlyTrend,
   RecentTransaction,
+  PeriodBreakdown,
   SalaryConfig,
   SalaryCalculation,
   DiscountData,
@@ -104,6 +105,9 @@ export const getTopCategories = (params: { year: number; month?: number; limit?:
 
 export const getRecentTransactions = (limit?: number) =>
   api.get<RecentTransaction[]>('/dashboard/recent-transactions', { params: { limit } }).then((r) => r.data)
+
+export const getPeriodBreakdown = (params: { type: 'income' | 'expense'; year: number; month?: number }) =>
+  api.get<PeriodBreakdown>('/dashboard/period-breakdown', { params }).then((r) => r.data)
 
 // Legacy
 export const getSpendingByCategory = (params?: { start_date?: string; end_date?: string }) =>
