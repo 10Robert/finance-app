@@ -20,6 +20,8 @@ import {
 import type { TransactionCreate, Transaction } from '../types'
 import TransactionForm, { type TransactionFormSubmit } from '../components/TransactionForm'
 import ImportReview from '../components/ImportReview'
+import FixedExpensesManager from '../components/FixedExpensesManager'
+import SubscriptionsManager from '../components/SubscriptionsManager'
 import { useToast, useConfirm } from '../components/feedback'
 import { extractError } from '../utils/errors'
 import { useFocusTrap, useEscapeKey } from '../utils/a11y'
@@ -103,6 +105,8 @@ export default function TransactionsPage() {
   const [showImport, setShowImport] = useState(false)
   const [showJsonImport, setShowJsonImport] = useState(false)
   const [showImportMenu, setShowImportMenu] = useState(false)
+  const [showFixedExpenses, setShowFixedExpenses] = useState(false)
+  const [showSubscriptions, setShowSubscriptions] = useState(false)
   const importMenuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -361,6 +365,20 @@ export default function TransactionsPage() {
               </div>
             )}
           </div>
+          <button
+            onClick={() => setShowFixedExpenses(true)}
+            className="flex items-center gap-2 bg-surface border border-outline-variant px-3 py-2 rounded-lg hover:bg-surface-variant active:scale-95 transition-all"
+          >
+            <span className="material-symbols-outlined text-on-surface-variant text-lg">event_repeat</span>
+            <span className="text-sm font-medium text-on-surface">Despesas Fixas</span>
+          </button>
+          <button
+            onClick={() => setShowSubscriptions(true)}
+            className="flex items-center gap-2 bg-surface border border-outline-variant px-3 py-2 rounded-lg hover:bg-surface-variant active:scale-95 transition-all"
+          >
+            <span className="material-symbols-outlined text-on-surface-variant text-lg">subscriptions</span>
+            <span className="text-sm font-medium text-on-surface">Assinaturas</span>
+          </button>
           <button
             onClick={exportCSV}
             className="flex items-center gap-2 bg-surface border border-outline-variant px-3 py-2 rounded-lg hover:bg-surface-variant active:scale-95 transition-all"
@@ -660,6 +678,8 @@ export default function TransactionsPage() {
 
       {/* Modal: JSON Import */}
       {showJsonImport && <JsonImportModal onClose={() => setShowJsonImport(false)} />}
+      {showFixedExpenses && <FixedExpensesManager onClose={() => setShowFixedExpenses(false)} />}
+      {showSubscriptions && <SubscriptionsManager onClose={() => setShowSubscriptions(false)} />}
     </div>
   )
 }

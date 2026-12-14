@@ -222,6 +222,9 @@ export const getFixedExpenses = () =>
 export const createFixedExpense = (data: FixedExpenseCreate) =>
   api.post<FixedExpense>('/fixed-expenses/', data).then((r) => r.data)
 
+export const updateFixedExpense = (id: number, data: Partial<FixedExpenseCreate>) =>
+  api.put<FixedExpense>(`/fixed-expenses/${id}`, data).then((r) => r.data)
+
 export const deleteFixedExpense = (id: number) =>
   api.delete(`/fixed-expenses/${id}`)
 

@@ -415,6 +415,17 @@ class FixedExpenseCreate(BaseModel):
     icon: str = "repeat"
 
 
+class FixedExpenseUpdate(BaseModel):
+    description: Optional[str] = None
+    amount: Optional[Decimal] = None
+    category_id: Optional[int] = None
+    day_of_month: Optional[int] = None
+    is_permanent: Optional[bool] = None
+    start_date: Optional[Date] = None
+    end_date: Optional[Date] = None
+    icon: Optional[str] = None
+
+
 class FixedExpenseOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
