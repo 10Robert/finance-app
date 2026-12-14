@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select, func, case, extract
+from sqlalchemy import select, func, case, extract, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -216,8 +216,10 @@ async def get_spending_flow(
                 Transaction.date >= start,
                 Transaction.date <= end,
             )
-            .group_by(func.to_char(Transaction.date, "Mon"), extract("month", Transaction.date))
-            .order_by(extract("month", Transaction.date))
+            # Agrupa pelos rótulos: o Postgres não reconhece dois to_char() com parâmetros
+            # ligados separadamente como a mesma expressão (GroupingError).
+            .group_by("label", "m")
+            .order_by("m")
         )
         rows = (await db.execute(q)).all()
         points = [SpendingFlowPoint(label=r.label, amount=r.amount) for r in rows]
@@ -370,9 +372,10 @@ async def monthly_trends(
             func.coalesce(func.sum(case((Transaction.type == "income", Transaction.amount), else_=Decimal(0))), 0).label("income"),
             func.coalesce(func.sum(case((Transaction.type == "expense", func.abs(Transaction.amount)), else_=Decimal(0))), 0).label("expenses"),
         )
-        .where(Transaction.user_id == current_user.id)
-        .group_by(func.to_char(Transaction.date, "YYYY-MM"))
-        .order_by(func.to_char(Transaction.date, "YYYY-MM").desc())
+        # Só até hoje: gastos fixos já lançados para meses futuros não contam como "últimos meses".
+        .where(Transaction.user_id == current_user.id, Transaction.date <= date.today())
+        .group_by("month")
+        .order_by(text("month DESC"))
         .limit(months)
     )
     rows = (await db.execute(q)).all()
